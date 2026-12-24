@@ -32,8 +32,10 @@ AUDIO_QUALITIES = {"320", "192", "128"}
 
 app = Flask(__name__)
 # Only answer to known names, so other websites can't reach the app via DNS tricks.
+# Render sets RENDER_EXTERNAL_HOSTNAME to the service's own onrender.com name.
 app.config["TRUSTED_HOSTS"] = ["127.0.0.1", "localhost"] + [
-    h.strip() for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()]
+    h.strip() for h in (os.environ.get("ALLOWED_HOSTS", "").split(",")
+                        + [os.environ.get("RENDER_EXTERNAL_HOSTNAME", "")]) if h.strip()]
 
 pool = ThreadPoolExecutor(max_workers=2)
 jobs = {}  # id -> job dict, in insertion order
