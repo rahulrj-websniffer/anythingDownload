@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AnythingDownload</title>
+<style>
+  :root { color-scheme: light dark;
+    --bg: light-dark(#f5f6f4, #151816); --card: light-dark(#fff, #1f2421);
+    --text: light-dark(#1b211d, #e8ece9); --muted: light-dark(#5d6860, #9aa69e);
+    --line: light-dark(#d5dbd6, #38413b); --accent: light-dark(#17694a, #5cc79a);
+    --on-accent: light-dark(#fff, #0d1f17); --bad: light-dark(#b3261e, #ff9a90); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 56px 20px; }
+  h1 { font-size: 1.6rem; margin: 0 0 20px; }
+  input, select, button { font: inherit; color: inherit; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--card); padding: 11px 14px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #url { width: 100%; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+  fieldset { display: flex; border: 1px solid var(--line); border-radius: 8px; padding: 0; margin: 0; background: var(--card); }
+  fieldset label { padding: 11px 18px; cursor: pointer; border-radius: 7px; }
+  fieldset input { position: absolute; opacity: 0; }
+  fieldset label:has(:checked) { background: var(--accent); color: var(--on-accent); }
+  fieldset label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button { cursor: pointer; }
+  #go { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; flex: 1; min-width: 130px; }
+  #go:disabled { opacity: .6; }
+  #msg { color: var(--bad); min-height: 1.5em; margin: 8px 0; }
+  .hint { margin: 20px 0 0; color: var(--muted); font-size: .9rem; }
+  .save { margin-top: 10px; padding: 8px 16px; background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
+  .save:disabled { opacity: .6; }
+  ul { list-style: none; padding: 0; margin: 12px 0; }
+  li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; }
+  .title { font-weight: 600; overflow-wrap: anywhere; }
+  .info { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .error .info { color: var(--bad); }
+  progress { width: 100%; height: 8px; accent-color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>AnythingDownload</h1>
+  <form id="form">
+    <input id="url" type="text" inputmode="url" aria-label="YouTube link" placeholder="Paste a YouTube or YouTube Music link" autocomplete="off" required autofocus>
+    <div class="row">
+      <fieldset aria-label="Format">
+        <label><input type="radio" name="kind" value="mp4" checked>Video</label>
+        <label><input type="radio" name="kind" value="mp3">MP3</label>
+      </fieldset>
+      <select id="quality" aria-label="Quality"></select>
+      <button id="go">Get file</button>
+    </div>
+  </form>
+  <p id="msg" role="alert"></p>
+  <p class="hint">When a file is ready, press Save to device to choose where it goes. Files are removed from the server after {{ keep_minutes }} minutes.</p>
+  <ul id="jobs"></ul>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const QUALITIES = {
+  mp4: [["1080", "Up to 1080p"], ["best", "Best available"], ["2160", "Up to 4K"], ["1440", "Up to 1440p"], ["720", "Up to 720p"], ["480", "Up to 480p"], ["360", "Up to 360p"]],
+  mp3: [["320", "320 kbps"], ["192", "192 kbps"], ["128", "128 kbps"]],
+};
+const kind = () => document.querySelector("[name=kind]:checked").value;
+const fillQualities = () => $("quality").replaceChildren(...QUALITIES[kind()].map(([v, t]) => new Option(t, v)));
+document.querySelectorAll("[name=kind]").forEach(r => r.addEventListener("change", fillQualities));
+fillQualities();
+
+async function post(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Something went wrong.");
+}
+const report = e => $("msg").textContent = e instanceof TypeError ? "Can't reach the app. Is the server running?" : e.message;
+
+$("form").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("msg").textContent = "";
+  $("go").disabled = true;
+  try {
+    await post("/api/jobs", { url: $("url").value, kind: kind(), quality: $("quality").value });
+    $("url").value = "";
+    await refresh();
+  } catch (err) { report(err); }
+  $("go").disabled = false;
+});
+
+function el(tag, cls, text) { const n = document.createElement(tag); n.className = cls; n.textContent = text; return n; }
+const mb = n => (n / 1e6).toFixed(1) + " MB";
+const saving = new Map(); // job id -> what the Save button is doing
+function details(j) {
+  if (j.state === "error") return j.error;
+  if (j.state === "done") return [mb(j.size), saving.get(j.id) || "Ready to save", j.note].filter(Boolean).join(" · ");
+  const parts = [j.status];
+  if (j.item) parts.push("item " + j.item);
+  if (j.percent != null) parts.push(j.percent + "%");
+  if (j.speed) parts.push((j.speed / 1e6).toFixed(1) + " MB/s");
+  if (j.eta != null) parts.push(Math.round(j.eta) + "s left");
+  return parts.join(" · ");
+}
+
+// Chrome and Edge can ask where to save (on localhost or https). Other browsers
+// do a normal download, which follows the browser's own download settings.
+async function save(j) {
+  const url = `/api/jobs/${j.id}/file`;
+  let handle;
+  if (window.showSaveFilePicker) {
+    try { handle = await showSaveFilePicker({ suggestedName: j.file }); }
+    catch (err) { if (err.name === "AbortError") return; } // user cancelled
+  }
+  if (!handle) {
+    const a = document.createElement("a");
+    a.href = url; a.download = j.file; a.click();
+    return;
+  }
+  const show = text => { saving.set(j.id, text); render(); };
+  try {
+    show("Saving 0%");
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(await res.text());
+    let done = 0, shown = 0;
+    const count = new TransformStream({ transform(chunk, c) {
+      done += chunk.length;
+      const pct = Math.floor(100 * done / j.size);
+      if (pct !== shown) show(`Saving ${shown = pct}%`);
+      c.enqueue(chunk);
+    } });
+    await res.body.pipeThrough(count).pipeTo(await handle.createWritable());
+    show("Saved as " + handle.name);
+  } catch (err) { show("Not saved: " + err.message); }
+}
+
+function card(j) {
+  const li = el("li", j.state, "");
+  li.append(el("div", "title", j.title));
+  if (j.state === "running") {
+    const p = document.createElement("progress");
+    p.max = 100; p.setAttribute("aria-label", "Progress");
+    if (j.percent != null) p.value = j.percent;
+    li.append(p);
+  }
+  li.append(el("div", "info", j.kind.toUpperCase() + " · " + details(j)));
+  if (j.state === "done") {
+    const b = el("button", "save", "Save to device");
+    b.type = "button";
+    b.disabled = (saving.get(j.id) || "").startsWith("Saving");
+    b.addEventListener("click", () => save(j));
+    li.append(b);
+  }
+  return li;
+}
+
+let list = [];
+const cards = new Map(); // job id -> { key, li }
+// Only touch cards that changed, so buttons keep focus and clicks while others update.
+function render() {
+  const ids = new Set(list.map(j => j.id));
+  for (const [id, c] of cards) if (!ids.has(id)) { c.li.remove(); cards.delete(id); }
+  for (const j of [...list].reverse()) {
+    const key = JSON.stringify(j) + (saving.get(j.id) || "");
+    const old = cards.get(j.id);
+    if (old?.key === key) continue;
+    const li = card(j);
+    old ? old.li.replaceWith(li) : $("jobs").prepend(li);
+    cards.set(j.id, { key, li });
+  }
+}
+async function refresh() {
+  const res = await fetch("/api/jobs");
+  if (!res.ok) return;
+  list = await res.json();
+  render();
+}
+(async function poll() { try { await refresh(); } catch {} setTimeout(poll, 1000); })();
+</script>
+</body>
+</html>
